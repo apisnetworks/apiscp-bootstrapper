@@ -125,7 +125,7 @@ force_upgrade() {
 
 	if ! grep -qE '\b(8\.[1-9]|9\.1)' "$FILE"; then
 		echo -e "${BOLD}Updating OS. Old version detected!${EMODE}"
-		$YUM_BIN upgrade -y --disablerepo="apnscp*"
+		$YUM_BIN upgrade -y --disablerepo="apnscp*" --nobest
 		return $?
 	fi
 
@@ -143,8 +143,8 @@ force_upgrade() {
 	fi
 
 	# Force repo update as necessary
-	$YUM_BIN update --disablerepo="apnscp*" -y "$REPO"
-	$YUM_BIN update --disablerepo="apnscp*" -y
+	$YUM_BIN update --disablerepo="apnscp*" --nobest -y "$REPO"
+	$YUM_BIN update --disablerepo="apnscp*" --nobest -y
 	return 0
 }
 
@@ -160,6 +160,22 @@ install_yum_pkg() {
 	if [[ $STATUS -ne 0 ]] ; then
 		fatal "failed to install RPM $*"
 	fi
+}
+
+install_mitogen() {
+	python3 -m pip install mitogen
+}
+
+# Resolve mitogen_linear strategy path
+mitogen_path() {
+	local MITOGENPATH
+	MITOGENPATH="$(/usr/bin/python3 -c 'import mitogen; import os; print(os.path.dirname(mitogen.__path__[0]));' 2> /dev/null || true)"
+	if [[ -n "$MITOGENPATH" ]]; then
+		echo "${MITOGENPATH}/ansible_mitogen/plugins/strategy"
+		return 0
+	fi
+	echo "$MITOGENPATH"
+	return 1
 }
 
 provisional_copy_config() {
@@ -245,19 +261,19 @@ fetch_license() {
 	$YUM_BIN clean all
 	install_yum_pkg curl
 
-	# Capturing stderr and stdout and the HTTP status message is a little harder than anticipated
-	eval "$( (curl -sS -w '%{http_code}' -A "$KEY_UA" -o "$TMPKEY" "${LICENSE_URL}${URL}") \
-		2> >(readarray -t ERROR; typeset -p ERROR) \
-		 > >(readarray -t CODE; typeset -p CODE) )"
-
+	ERRFILE=$(mktemp)
+	STATUS=0
+	CODE=$(curl -sS -w '%{http_code}' -A "$KEY_UA" -o "$TMPKEY" "${LICENSE_URL}${URL}" 2> "$ERRFILE")
 	STATUS=$?
-	# shellcheck disable=SC2128,SC2178
+	ERROR=$(<"$ERRFILE")
+	rm -f "$ERRFILE"
+
 	if [[ $CODE -ge 300 || $CODE -lt 200 ]]; then
 		ERROR="$(cat "$TMPKEY")"
 		rm -f "$TMPKEY"
 	fi
-	# shellcheck disable=SC2128
 	[[ $STATUS -ne 0 || $CODE -ge 300 || $CODE -lt 200 ]] && fatal "Failed to fetch activation key: ($CODE) ${ERROR:-rate-limited}"
+
 	install_key "$TMPKEY"
 	return 0
 }
@@ -313,6 +329,13 @@ install() {
 	prompt_edit && save_exit
 	pushd "$APNSCP_HOME"/resources/playbooks
 	trap 'fatal "Stage 2 bootstrap failed\nRun '\''$BOOTSTRAP_COMMAND'\'' to resume"' EXIT
+
+	PLUGINDIR="$(mitogen_path)"
+	if [[ -z "${ANSIBLE_STRATEGY:-}" && -n "$PLUGINDIR" ]]; then
+		ANSIBLE_STRATEGY="mitogen_linear"
+	fi
+	export TMPDIR=/var/tmp ANSIBLE_STRATEGY=${ANSIBLE_STRATEGY:-linear} ANSIBLE_STRATEGY_PLUGINS=${ANSIBLE_STRATEGY_PLUGINS:-$PLUGINDIR}
+
 	eval "$BOOTSTRAP_COMMAND"
 	trap - EXIT
 }
@@ -396,6 +419,7 @@ shift $((OPTIND-1))
 
 set_selinux_context_types
 force_upgrade
+install_mitogen
 
 if [[ "$MODE" != "install" ]]; then
 	[[ $# != 0 ]] && activate_key "$1" "${2:-}"
