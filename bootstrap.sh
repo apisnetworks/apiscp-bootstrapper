@@ -163,7 +163,9 @@ install_yum_pkg() {
 }
 
 install_mitogen() {
-	python3 -m pip install mitogen
+	local SPEC="mitogen"
+	is_8 && SPEC="mitogen<0.3"
+	python3 -m pip install "$SPEC"
 }
 
 # Resolve mitogen_linear strategy path
