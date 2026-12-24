@@ -11,6 +11,23 @@ Trials are valid for 30 days and during development may be continuously rearmed 
 curl https://raw.githubusercontent.com/apisnetworks/apiscp-bootstrapper/master/bootstrap.sh | bash
 ```
 
+### panel.dev hostname
+
+A trial is given a hostname beneath panel.dev, such as `fast-gazelle.panel.dev`, when `system_hostname` is `auto`. The name points to the IPv4 address the server reaches the Internet from, becomes its `system_hostname` and is what the panel requests its SSL certificate for. A server that is reinstalled from the same address within 15 days keeps its name.
+
+Set `system_hostname` to use a hostname of your own, which must resolve to the server. Pass the present hostname to keep the one the server came with.
+
+```bash
+# Use cp.mydomain.com
+curl https://raw.githubusercontent.com/apisnetworks/apiscp-bootstrapper/master/bootstrap.sh | bash -s - -s system_hostname=cp.mydomain.com
+# Keep the current hostname
+curl https://raw.githubusercontent.com/apisnetworks/apiscp-bootstrapper/master/bootstrap.sh | bash -s - -s system_hostname="$(hostname)"
+# Change it at a later date
+cpcmd scope:set net.hostname cp.mydomain.com
+```
+
+panel.dev hostnames are not available to registered licenses, nor to servers without IPv4. Installation continues with the server's current hostname whenever a name cannot be assigned.
+
 ## Registered licenses
 
 After registering on [my.apiscp.com](https://my.apiscp.com), use the token to automatically download the key.

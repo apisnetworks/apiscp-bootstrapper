@@ -9,6 +9,10 @@ LICENSE_URL="https://bootstrap.apnscp.com/"
 APNSCP_HOME=/usr/local/apnscp
 LICENSE_KEY="${APNSCP_HOME}/config/license.pem"
 LICENSE_CA="${APNSCP_HOME}/resources/apnscp.ca"
+# Assigns a hostname beneath panel.dev to a trial license when system_hostname
+# is "auto" or empty, see request_hostname
+DNS_URL="${DNS_URL:-https://license.apiscp.com/dns}"
+DNS_CA="${DNS_CA:-$LICENSE_CA}"
 LOG_PATH="${LOG_PATH:-/root/apnscp-bootstrapper.log}"
 # Feeling feisty and want to use screen or nohup
 WRAPPER=${WRAPPER:-""}
@@ -280,6 +284,94 @@ fetch_license() {
 	return 0
 }
 
+# Effective system_hostname, lowercased without quotes: the last -s wins, then
+# the apnscp-vars.yml left in /root, then the one that ships with the panel
+hostname_setting() {
+	local VAR VALUE="" FOUND=0 VARS_FILE
+	VARS_FILE="/root/$(basename "${APNSCP_VARS_FILE}")"
+	[[ -f "$VARS_FILE" ]] || VARS_FILE="$APNSCP_VARS_FILE"
+	for VAR in "${EXTRA_VARS[@]}"; do
+		if [[ $VAR == system_hostname=* ]]; then
+			VALUE=${VAR#*=}
+			FOUND=1
+		fi
+	done
+	if [[ $FOUND -eq 0 && -f "$VARS_FILE" ]]; then
+		VALUE=$(sed -n 's/^system_hostname:[[:space:]]*//p' "$VARS_FILE" | tail -n 1)
+	fi
+	VALUE=$(sed -e 's/^#.*$//' -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+		-e "s/^[\"']\(.*\)[\"']\$/\1/" <<< "$VALUE")
+	echo "${VALUE,,}"
+}
+
+# system_hostname is "auto" or empty: derive it from $DNS_URL
+is_auto_hostname() {
+	local VALUE
+	VALUE=$(hostname_setting)
+	[[ "$VALUE" == "auto" ]]
+}
+
+# Same as passing -s system_hostname=VALUE, replacing any given before
+set_hostname() {
+	local VAR
+	local -a VARS=()
+	for VAR in "${EXTRA_VARS[@]}"; do
+		[[ $VAR == system_hostname=* ]] || VARS+=("$VAR")
+	done
+	EXTRA_VARS=("${VARS[@]}" "system_hostname=$1")
+}
+
+clear_auto_hostname() {
+	[[ "$(hostname_setting)" == "auto" ]] && set_hostname ""
+	return 0
+}
+
+# Claim a trial hostname beneath panel.dev
+request_hostname() {
+	local TMP CODE STATUS NAME REASON="" ATTEMPT
+
+	if [[ ! -f "$LICENSE_KEY" || ! -f "$DNS_CA" ]] || ! command -v curl > /dev/null 2>&1 || ! TMP=$(mktemp); then
+		clear_auto_hostname
+		return 0
+	fi
+
+	echo "Requesting panel.dev hostname..."
+	for ATTEMPT in 1 2 3; do
+		[[ $ATTEMPT -gt 1 ]] && sleep 10
+		STATUS=0
+		# IPv4: panel.dev is served by IPv4-only resolvers, an AAAA record would go unseen
+		# HTTP/1.1: the client certificate is requested through renegotiation
+		CODE=$(curl -sS -4 --http1.1 -X POST -A "$KEY_UA" --connect-timeout 10 --max-time 60 \
+			--cacert "$DNS_CA" --cert "$LICENSE_KEY" -w '%{http_code}' -o "$TMP" "$DNS_URL" 2> /dev/null) || STATUS=$?
+		if [[ $STATUS -ne 0 ]]; then
+			REASON="unable to reach $DNS_URL over IPv4 (curl exit $STATUS)"
+			continue
+		fi
+		if [[ $CODE == 200 ]]; then
+			NAME=$(grep -oE '"hostname"[[:space:]]*:[[:space:]]*"[^"]+"' "$TMP" | head -n 1 | cut -d'"' -f4) || true
+			rm -f "$TMP"
+			if [[ ! $NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+				echo -e "${BOLD}NOTE:${EMODE} panel.dev hostname unavailable: unexpected reply"
+				clear_auto_hostname
+				return 0
+			fi
+			set_hostname "$NAME"
+			echo -e "${GREEN}Hostname assigned:${EMODE} ${BOLD}${NAME}${EMODE}"
+			return 0
+		fi
+		# reason is a JSON string, a rate limit answers in plain text
+		REASON=$(head -c 200 "$TMP" | head -n 1 | tr -cd '[:alnum:][:space:].,:_-') || true
+		REASON="($CODE) ${REASON:-no reason given}"
+		# anything but rate-limited or DNS temporarily unavailable is final
+		[[ $CODE == 429 || $CODE == 502 || $CODE == 503 ]] || break
+	done
+	rm -f "$TMP"
+	echo -e "${BOLD}NOTE:${EMODE} panel.dev hostname unavailable: ${REASON}"
+	echo "Continuing with the current hostname, $(hostname 2> /dev/null || echo unknown)"
+	clear_auto_hostname
+	return 0
+}
+
 install_key() {
 	KEY=$1
 	[[ -f $KEY ]] || fatal "License key ${KEY} does not exist"
@@ -305,6 +397,7 @@ install() {
 	install_yum_pkg "${PACKAGES[@]}"
 	install_apnscp_rpm
 	install_dev
+	is_auto_hostname && request_hostname
 	if is_7 || is_8; then
 		# Fetch from apnscp repo
 		install_yum_pkg ansible
