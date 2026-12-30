@@ -326,6 +326,50 @@ clear_auto_hostname() {
 	return 0
 }
 
+# POST $DNS_URL over one address family, -4 or -6, with the license as client
+# certificate. The reply is left in $2, the HTTP status is echoed.
+claim_hostname() {
+	# HTTP/1.1: the client certificate is requested through renegotiation
+	curl -sS "$1" --http1.1 -X POST -A "$KEY_UA" --connect-timeout 10 --max-time 60 \
+		--cacert "$DNS_CA" --cert "$LICENSE_KEY" -w '%{http_code}' -o "$2" "$DNS_URL" 2> /dev/null
+}
+
+# Hostname named in the reply $1, nothing unless it is well-formed
+reply_hostname() {
+	local NAME
+	NAME=$(grep -oE '"hostname"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | head -n 1 | cut -d'"' -f4) || true
+	[[ $NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] && echo "$NAME"
+	return 0
+}
+
+reply_reason() {
+	local REASON
+	REASON=$(head -c 200 "$2" | head -n 1 | tr -cd '[:alnum:][:space:].,:_-') || true
+	echo "($1) ${REASON:-no reason given}"
+}
+
+# Server is on IPv6 as well: claim hostname $1 again over it
+request_hostname_ipv6() {
+	local NAME=$1 TMP=$2 CODE ATTEMPT
+
+	for ATTEMPT in 1 2 3; do
+		[[ $ATTEMPT -gt 1 ]] && sleep 10
+		# no way out over IPv6: the A record is all there is to publish
+		CODE=$(claim_hostname -6 "$TMP") || return 0
+		if [[ $CODE == 200 ]]; then
+			if [[ "$(reply_hostname "$TMP")" == "$NAME" ]]; then
+				echo -e "${GREEN}IPv6 address added:${EMODE} ${BOLD}${NAME}${EMODE}"
+			else
+				echo -e "${BOLD}NOTE:${EMODE} ${NAME} is without an IPv6 address: unexpected reply"
+			fi
+			return 0
+		fi
+		[[ $CODE == 429 || $CODE == 502 || $CODE == 503 ]] || break
+	done
+	echo -e "${BOLD}NOTE:${EMODE} ${NAME} is without an IPv6 address: $(reply_reason "$CODE" "$TMP")"
+	return 0
+}
+
 # Claim a trial hostname beneath panel.dev
 request_hostname() {
 	local TMP CODE STATUS NAME REASON="" ATTEMPT
@@ -339,29 +383,31 @@ request_hostname() {
 	for ATTEMPT in 1 2 3; do
 		[[ $ATTEMPT -gt 1 ]] && sleep 10
 		STATUS=0
-		# IPv4: panel.dev is served by IPv4-only resolvers, an AAAA record would go unseen
-		# HTTP/1.1: the client certificate is requested through renegotiation
-		CODE=$(curl -sS -4 --http1.1 -X POST -A "$KEY_UA" --connect-timeout 10 --max-time 60 \
-			--cacert "$DNS_CA" --cert "$LICENSE_KEY" -w '%{http_code}' -o "$TMP" "$DNS_URL" 2> /dev/null) || STATUS=$?
+		# IPv4 first: a name is not handed out without an A record
+		CODE=$(claim_hostname -4 "$TMP") || STATUS=$?
 		if [[ $STATUS -ne 0 ]]; then
 			REASON="unable to reach $DNS_URL over IPv4 (curl exit $STATUS)"
 			continue
 		fi
 		if [[ $CODE == 200 ]]; then
-			NAME=$(grep -oE '"hostname"[[:space:]]*:[[:space:]]*"[^"]+"' "$TMP" | head -n 1 | cut -d'"' -f4) || true
-			rm -f "$TMP"
-			if [[ ! $NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+			NAME=$(reply_hostname "$TMP")
+			if [[ -z "$NAME" ]]; then
+				rm -f "$TMP"
 				echo -e "${BOLD}NOTE:${EMODE} panel.dev hostname unavailable: unexpected reply"
 				clear_auto_hostname
 				return 0
 			fi
 			set_hostname "$NAME"
 			echo -e "${GREEN}Hostname assigned:${EMODE} ${BOLD}${NAME}${EMODE}"
+			# a reply that accounts for IPv6 keeps a record per address family,
+			# one that does not would move the name off IPv4
+			if grep -q '"ip6"' "$TMP"; then
+				request_hostname_ipv6 "$NAME" "$TMP"
+			fi
+			rm -f "$TMP"
 			return 0
 		fi
-		# reason is a JSON string, a rate limit answers in plain text
-		REASON=$(head -c 200 "$TMP" | head -n 1 | tr -cd '[:alnum:][:space:].,:_-') || true
-		REASON="($CODE) ${REASON:-no reason given}"
+		REASON=$(reply_reason "$CODE" "$TMP")
 		# anything but rate-limited or DNS temporarily unavailable is final
 		[[ $CODE == 429 || $CODE == 502 || $CODE == 503 ]] || break
 	done
@@ -414,7 +460,7 @@ install() {
 	systemctl enable --now rsyslog || (rm -rf "$APNSCP_HOME" && fatal "OS image is faulty. systemd cannot be accessed. Reboot server, then restart installation.")
 
 	pushd "$APNSCP_HOME"/resources/playbooks > /dev/null
-	! is_7 && ! is_8 && ansible-galaxy collection install -r requirements.yml
+	! is_7 && ! is_8 && dnf install -y panel-ansible-collections
 	popd > /dev/null
 
 	echo "Switching to stage 2 bootstrapper..."

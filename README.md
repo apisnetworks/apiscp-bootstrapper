@@ -13,7 +13,7 @@ curl https://raw.githubusercontent.com/apisnetworks/apiscp-bootstrapper/master/b
 
 ### panel.dev hostname
 
-A trial is given a hostname beneath panel.dev, such as `fast-gazelle.panel.dev`, when `system_hostname` is `auto`. The name points to the IPv4 address the server reaches the Internet from, becomes its `system_hostname` and is what the panel requests its SSL certificate for. A server that is reinstalled from the same address within 15 days keeps its name.
+A trial is given a hostname beneath panel.dev, such as `fast-gazelle.panel.dev`, when `system_hostname` is `auto`. The name points to the IPv4 address the server reaches the Internet from, and to its IPv6 address as well when it has one, becomes its `system_hostname` and is what the panel requests its SSL certificate for. A server that is reinstalled from the same address within 15 days keeps its name.
 
 Set `system_hostname` to use a hostname of your own, which must resolve to the server. Pass the present hostname to keep the one the server came with.
 
