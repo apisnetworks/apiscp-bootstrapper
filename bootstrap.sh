@@ -443,6 +443,7 @@ install() {
 	install_yum_pkg "${PACKAGES[@]}"
 	install_apnscp_rpm
 	install_dev
+	install_mitogen
 	is_auto_hostname && request_hostname
 	if is_7 || is_8; then
 		# Fetch from apnscp repo
@@ -560,7 +561,6 @@ shift $((OPTIND-1))
 
 set_selinux_context_types
 force_upgrade
-install_mitogen
 
 if [[ "$MODE" != "install" ]]; then
 	[[ $# != 0 ]] && activate_key "$1" "${2:-}"
